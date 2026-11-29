@@ -238,13 +238,16 @@ class OrderDetailPage extends StatelessWidget {
         case BookingStatus.diajukan:
           return [
             OutlinedButton(
-              onPressed: () => store.reject(b.id),
+              onPressed: () async {
+                final error = await store.reject(b.id);
+                if (error != null && context.mounted) snack(context, error);
+              },
               child: const Text('Tolak'),
             ),
             FilledButton(
-              onPressed: () {
-                final e = store.accept(b.id);
-                if (e != null) snack(context, e);
+              onPressed: () async {
+                final e = await store.accept(b.id);
+                if (e != null && context.mounted) snack(context, e);
               },
               child: const Text('Terima'),
             ),
@@ -252,7 +255,10 @@ class OrderDetailPage extends StatelessWidget {
         case BookingStatus.dikonfirmasi:
           return [
             FilledButton(
-              onPressed: () => store.start(b.id),
+              onPressed: () async {
+                final error = await store.start(b.id);
+                if (error != null && context.mounted) snack(context, error);
+              },
               child: const Text('Mulai pekerjaan'),
             ),
           ];
@@ -300,7 +306,10 @@ class OrderDetailPage extends StatelessWidget {
       hint: 'Apa yang sudah dikerjakan hari ini?',
       requirePhoto: false,
     );
-    if (r != null) store.addReport(b.id, r.note, r.photos);
+    if (r != null) {
+      final error = await store.addReport(b.id, r.note, r.photos);
+      if (error != null && context.mounted) snack(context, error);
+    }
   }
 
   Future<void> _finish(BuildContext context, Booking b) async {
@@ -316,7 +325,7 @@ class OrderDetailPage extends StatelessWidget {
       requirePhoto: true,
     );
     if (r == null) return;
-    final e = store.markDone(b.id, r.note, r.photos);
+    final e = await store.markDone(b.id, r.note, r.photos);
     if (e != null && context.mounted) snack(context, e);
   }
 
@@ -432,7 +441,12 @@ class OrderDetailPage extends StatelessWidget {
                 subtitle: Text('${t.assignee} · target ${fmtDate(t.due)} · ${t.status.label}'),
                 trailing: canEdit
                     ? PopupMenuButton<TaskStatus>(
-                        onSelected: (s) => store.setTaskStatus(t, s),
+                        onSelected: (s) async {
+                          final error = await store.setTaskStatus(t, s);
+                          if (error != null && context.mounted) {
+                            snack(context, error);
+                          }
+                        },
                         itemBuilder: (_) => [
                           for (final s in TaskStatus.values)
                             PopupMenuItem(value: s, child: Text(s.label)),
@@ -449,7 +463,10 @@ class OrderDetailPage extends StatelessWidget {
                   onPressed: () async {
                     final t = await _askText(context, 'Tugas baru', 'Nama tugas');
                     if (t != null && t.isNotEmpty) {
-                      store.addTask(m, t, p.name, b.end);
+                      final error = await store.addTask(m, t, p.name, b.end);
+                      if (error != null && context.mounted) {
+                        snack(context, error);
+                      }
                     }
                   },
                 ),
@@ -520,43 +537,83 @@ class OrderDetailPage extends StatelessWidget {
   }
 
   Widget _revisions(BuildContext context, Booking b) {
-    final open = b.status != BookingStatus.selesai &&
-        b.status != BookingStatus.ditolak &&
-        b.status != BookingStatus.dibatalkan;
+    final open = b.status != BookingStatus.selesai && b.status != BookingStatus.ditolak && b.status != BookingStatus.dibatalkan;
+    final controller = TextEditingController();
+    final messages = b.revisionMessages
+        .where((m) => m.revisionType == 'chat' || m.revisionType == 'date')
+        .toList()
+        .reversed
+        .toList();
     return AppCard(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              const Expanded(
-                child: Text('Revisi kesepakatan',
-                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
-              ),
-              if (open)
-                IconButton(
-                  tooltip: 'Catat revisi',
-                  icon: const Icon(Icons.add_comment_outlined),
-                  onPressed: () async {
-                    final t = await _askText(
-                      context,
-                      'Catat revisi',
-                      'Mis. jadwal mundur 1 hari, harga disesuaikan…',
-                    );
-                    if (t != null && t.isNotEmpty) {
-                      store.addRevision(b.id, asPartner ? 'Mitra' : 'Pelanggan', t);
-                    }
-                  },
-                ),
-            ],
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          const Expanded(child: Text('Revisi kesepakatan', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700))),
+          if (open) IconButton(
+            tooltip: 'Ajukan perubahan tanggal', icon: const Icon(Icons.calendar_month_outlined),
+            onPressed: () async {
+              final picked = await showDatePicker(context: context,
+                initialDate: b.start.isBefore(DateTime.now()) ? DateTime.now().add(const Duration(days: 1)) : b.start.add(const Duration(days: 1)),
+                firstDate: DateTime.now(), lastDate: DateTime.now().add(const Duration(days: 365)));
+              if (picked == null || !context.mounted) return;
+              final error = await store.proposeBookingDate(b.id, asPartner ? 'Mitra' : 'Pelanggan', picked);
+              if (context.mounted && error != null) snack(context, error);
+            },
           ),
-          for (final r in b.revisions.reversed)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 3),
-              child: Text('• $r', style: const TextStyle(fontSize: 13, color: kMuted)),
-            ),
+        ]),
+        const SizedBox(height: 8),
+        Container(
+          constraints: const BoxConstraints(maxHeight: 330),
+          decoration: BoxDecoration(color: const Color(0xFFF5F7FA), borderRadius: BorderRadius.circular(14)),
+          child: b.revisionMessages.isEmpty
+              ? const Padding(padding: EdgeInsets.all(16), child: Text('Belum ada percakapan. Mulai diskusi kesepakatan di sini.', style: TextStyle(color: kMuted)))
+              : ListView.builder(reverse: true, shrinkWrap: true, padding: const EdgeInsets.all(12),
+                  itemCount: messages.length, itemBuilder: (context, index) {
+                    final m = messages[index];
+                    final mine = (asPartner && m.actorRole == 'Mitra') || (!asPartner && m.actorRole == 'Pelanggan');
+                    final isDate = m.revisionType == 'date' && m.newDate != null;
+                    return Align(alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
+                      child: Container(margin: const EdgeInsets.symmetric(vertical: 5), padding: const EdgeInsets.all(11),
+                        constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * .76),
+                        decoration: BoxDecoration(color: mine ? const Color(0xFFDCEAFE) : Colors.white, borderRadius: BorderRadius.circular(13)),
+                        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                          Text(m.actorRole, style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: kMuted)),
+                          const SizedBox(height: 4),
+                          Text(m.description),
+                          if (isDate) ...[
+                            const SizedBox(height: 8),
+                            Text('Jadwal: ${fmtDate(m.oldDate ?? b.start)} → ${fmtDate(m.newDate!)}', style: const TextStyle(fontWeight: FontWeight.w700)),
+                            const SizedBox(height: 5),
+                            if (m.status == 'pending') ...[
+                              const Text('Menunggu persetujuan', style: TextStyle(fontSize: 11, color: Colors.orange)),
+                              if (!mine) Wrap(spacing: 8, children: [
+                                TextButton(onPressed: () async { final e = await store.respondBookingDate(b.id, m, false, asPartner ? 'Mitra' : 'Pelanggan'); if (context.mounted && e != null) snack(context, e); }, child: const Text('Tolak')),
+                                FilledButton.tonal(onPressed: () async { final e = await store.respondBookingDate(b.id, m, true, asPartner ? 'Mitra' : 'Pelanggan'); if (context.mounted && e != null) snack(context, e); }, child: const Text('Setujui')),
+                              ]),
+                            ] else Text(m.status == 'approved' ? 'Disetujui' : 'Ditolak', style: TextStyle(fontSize: 11, color: m.status == 'approved' ? Colors.green : Colors.red, fontWeight: FontWeight.w700)),
+                          ],
+                          const SizedBox(height: 4),
+                          Text('${m.createdAt.hour.toString().padLeft(2, '0')}:${m.createdAt.minute.toString().padLeft(2, '0')} · ${fmtDate(m.createdAt)}', style: const TextStyle(fontSize: 10, color: kMuted)),
+                        ]),
+                      ));
+                  }),
+        ),
+        if (open) ...[
+          const SizedBox(height: 10),
+          Row(children: [
+            Expanded(child: TextField(controller: controller, minLines: 1, maxLines: 3,
+              decoration: InputDecoration(hintText: 'Tulis pesan…', isDense: true, filled: true, fillColor: Colors.white,
+                border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: kBorder))))),
+            const SizedBox(width: 8),
+            IconButton.filled(onPressed: () async {
+              final text = controller.text.trim();
+              if (text.isEmpty) return;
+              final error = await store.addRevision(b.id, asPartner ? 'Mitra' : 'Pelanggan', text);
+              controller.clear();
+              if (context.mounted && error != null) snack(context, error);
+            }, icon: const Icon(Icons.send_rounded)),
+          ]),
         ],
-      ),
+      ]),
     );
   }
 
@@ -654,7 +711,14 @@ class OrderDetailPage extends StatelessWidget {
         ),
       ),
     );
-    if (ok == true) store.confirmDone(b.id, stars, ctrl.text.trim());
+    if (ok == true && context.mounted) {
+      final error = await store.confirmDone(b.id, stars, ctrl.text.trim());
+      if (error != null && context.mounted) {
+        snack(context, error);
+      } else if (error == null && context.mounted) {
+        snack(context, 'Pesanan selesai. Terima kasih atas ulasannya!');
+      }
+    }
     ctrl.dispose();
   }
 }

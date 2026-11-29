@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'account_page.dart';
 import 'location.dart';
 import 'models.dart';
 import 'order_detail.dart';
@@ -18,6 +19,14 @@ class _CustomerShellState extends State<CustomerShell> {
   int _tab = 0;
 
   @override
+  void initState() {
+    super.initState();
+    store.loadCurrentCustomer();
+    store.loadPartners();
+    store.loadCustomerBookings();
+  }
+
+  @override
   Widget build(BuildContext context) {
     return Scaffold(
       body: _tab == 0 ? const _BrowseTab() : const _OrdersTab(),
@@ -26,7 +35,7 @@ class _CustomerShellState extends State<CustomerShell> {
         builder: (context, _) {
           final active = store.bookings
               .where((b) =>
-                  b.customerName == store.customerName &&
+                  store.customerBookingIds.contains(b.id) &&
                   (b.status == BookingStatus.diajukan ||
                       b.status == BookingStatus.dikonfirmasi ||
                       b.status == BookingStatus.berjalan ||
@@ -237,21 +246,6 @@ class _BrowseTabState extends State<_BrowseTab> {
           children: [
             Row(
               children: [
-                Material(
-                  color: Colors.white,
-                  shape: const CircleBorder(),
-                  elevation: 2,
-                  shadowColor: const Color(0x33081C2E),
-                  child: InkWell(
-                    customBorder: const CircleBorder(),
-                    onTap: () => Navigator.of(context).pop(),
-                    child: const Padding(
-                      padding: EdgeInsets.all(10),
-                      child: Icon(Icons.arrow_back_rounded, size: 22, color: kInk),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 12),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -269,15 +263,26 @@ class _BrowseTabState extends State<_BrowseTab> {
                     ],
                   ),
                 ),
-                CircleAvatar(
-                  radius: 22,
-                  backgroundColor: kPrimary,
-                  child: Text(
-                    first.isEmpty ? '?' : first[0].toUpperCase(),
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontWeight: FontWeight.w800,
-                      fontSize: 18,
+                InkWell(
+                  customBorder: const CircleBorder(),
+                  onTap: () => Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => AccountPage(
+                        role: 'customer',
+                        displayName: store.customerName,
+                      ),
+                    ),
+                  ),
+                  child: CircleAvatar(
+                    radius: 22,
+                    backgroundColor: kPrimary,
+                    child: Text(
+                      first.isEmpty ? '?' : first[0].toUpperCase(),
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontWeight: FontWeight.w800,
+                        fontSize: 18,
+                      ),
                     ),
                   ),
                 ),
@@ -745,8 +750,8 @@ class _PartnerCard extends StatelessWidget {
                                   color: kPrimary,
                                 ),
                               ),
-                              const TextSpan(
-                                text: ' /hari',
+                              TextSpan(
+                                text: partner.rateType == 'per_jam' ? ' /jam' : partner.rateType == 'per_proyek' ? ' /proyek' : ' /hari',
                                 style: TextStyle(color: kMuted, fontSize: 12),
                               ),
                             ],
@@ -789,9 +794,22 @@ class _PartnerCard extends StatelessWidget {
 
 // ---------- Detail mitra ----------
 
-class PartnerDetailPage extends StatelessWidget {
+class PartnerDetailPage extends StatefulWidget {
   const PartnerDetailPage({super.key, required this.partnerId});
   final String partnerId;
+
+  @override
+  State<PartnerDetailPage> createState() => _PartnerDetailPageState();
+}
+
+class _PartnerDetailPageState extends State<PartnerDetailPage> {
+  String get partnerId => widget.partnerId;
+
+  @override
+  void initState() {
+    super.initState();
+    store.loadPartnerAvailability(partnerId: widget.partnerId);
+  }
 
   Widget _stat(String value, String label) => Expanded(
         child: Column(
@@ -942,7 +960,7 @@ class PartnerDetailPage extends StatelessWidget {
                                   children: [
                                     for (var i = 1; i <= 5; i++)
                                       Icon(
-                                        i <= r.rating!
+                                        i <= r.rating
                                             ? Icons.star_rounded
                                             : Icons.star_outline_rounded,
                                         color: Colors.amber,
@@ -983,7 +1001,7 @@ class PartnerDetailPage extends StatelessWidget {
                       children: [
                         const Text('Tarif', style: TextStyle(color: kMuted, fontSize: 12)),
                         Text(
-                          '${rupiah(p.rate)}/hari',
+                          '${rupiah(p.rate)}/${p.rateType == 'per_jam' ? 'jam' : p.rateType == 'per_proyek' ? 'proyek' : 'hari'}',
                           style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16),
                         ),
                       ],
@@ -1022,6 +1040,8 @@ class _BookingPageState extends State<BookingPage> {
   final _notes = TextEditingController();
   DateTime _start = _tomorrow();
   int _days = 1;
+  int _hours = 1;
+  TimeOfDay _startTime = const TimeOfDay(hour: 8, minute: 0);
   PaymentMethod _pay = PaymentMethod.digital;
   PickedLocation? _place = store.myLocation;
   bool _showLocError = false;
@@ -1061,24 +1081,33 @@ class _BookingPageState extends State<BookingPage> {
     }
   }
 
-  void _submit() {
+  Future<void> _submit() async {
     final place = _place;
     if (place == null) {
       setState(() => _showLocError = true);
       return;
     }
-    final err = store.createBooking(
+
+    final err = await store.createBooking(
       partnerId: widget.partnerId,
       start: _start,
       days: _days,
       location: place,
       notes: _notes.text.trim(),
       payment: _pay,
+      rateType: store.partner(widget.partnerId).rateType,
+      startTime: store.partner(widget.partnerId).rateType == 'per_jam'
+          ? '${_startTime.hour.toString().padLeft(2, '0')}:${_startTime.minute.toString().padLeft(2, '0')}'
+          : null,
+      hours: _hours,
     );
+
+    if (!mounted) return;
     if (err != null) {
       snack(context, err);
       return;
     }
+
     final messenger = ScaffoldMessenger.of(context);
     final nav = Navigator.of(context);
     nav.pop(); // form
@@ -1113,7 +1142,7 @@ class _BookingPageState extends State<BookingPage> {
   Widget build(BuildContext context) {
     final p = store.partner(widget.partnerId);
     final conflicts = store.conflictDays(p.id, _start, _days);
-    final price = p.rate * _days;
+    final price = p.rateType == 'per_proyek' ? p.rate : p.rateType == 'per_jam' ? p.rate * _hours : p.rate * _days;
     final end = DateTime(_start.year, _start.month, _start.day + _days - 1);
     final place = _place;
 
@@ -1148,7 +1177,24 @@ class _BookingPageState extends State<BookingPage> {
                   ),
                 ),
                 const Divider(height: 28),
-                Row(
+                if (p.rateType == 'per_jam') ...[
+                  Row(children: [
+                    const Icon(Icons.access_time, color: kPrimary),
+                    const SizedBox(width: 12),
+                    Expanded(child: Text('Jam mulai: ${_startTime.format(context)}', style: const TextStyle(fontWeight: FontWeight.w700))),
+                    TextButton(onPressed: () async {
+                      final picked = await showTimePicker(context: context, initialTime: _startTime);
+                      if (picked != null) setState(() => _startTime = picked);
+                    }, child: const Text('Pilih jam')),
+                  ]),
+                  Row(children: [
+                    const Icon(Icons.timelapse, color: kPrimary),
+                    const SizedBox(width: 12),
+                    const Expanded(child: Text('Durasi pekerjaan')),
+                    DropdownButton<int>(value: _hours, items: List.generate(12, (i) => DropdownMenuItem(value: i + 1, child: Text('${i + 1} jam'))), onChanged: (v) { if (v != null) setState(() => _hours = v); }),
+                  ]),
+                ] else if (p.rateType == 'per_hari') ...[
+                  Row(
                   children: [
                     const Icon(Icons.timelapse, color: kPrimary),
                     const SizedBox(width: 12),
@@ -1172,7 +1218,11 @@ class _BookingPageState extends State<BookingPage> {
                       icon: const Icon(Icons.add),
                     ),
                   ],
-                ),
+                  ),
+                ] else ...[
+                  const SizedBox(height: 8),
+                  const Text('Harga proyek ditetapkan oleh mitra dan berlaku untuk satu pekerjaan.', style: TextStyle(color: kMuted, fontSize: 12)),
+                ],
                 if (conflicts.isNotEmpty) ...[
                   const SizedBox(height: 12),
                   Container(
@@ -1323,7 +1373,9 @@ class _OrdersTabState extends State<_OrdersTab> {
               b.status == BookingStatus.berjalan ||
               b.status == BookingStatus.menungguKonfirmasi;
           final list = store.bookings
-              .where((b) => b.customerName == store.customerName && isActive(b) != _history)
+              .where((b) =>
+                  store.customerBookingIds.contains(b.id) &&
+                  isActive(b) != _history)
               .toList()
             ..sort((a, b) => b.start.compareTo(a.start));
           return ListView(
@@ -1340,8 +1392,33 @@ class _OrdersTabState extends State<_OrdersTab> {
                 selected: {_history},
                 onSelectionChanged: (s) => setState(() => _history = s.first),
               ),
-              const SizedBox(height: 16),
-              if (list.isEmpty)
+              const SizedBox(height: 12),
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton.icon(
+                  onPressed: store.isLoadingCustomerBookings
+                      ? null
+                      : store.loadCustomerBookings,
+                  icon: const Icon(Icons.refresh, size: 18),
+                  label: const Text('Muat ulang'),
+                ),
+              ),
+              if (store.isLoadingCustomerBookings && list.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.all(28),
+                  child: Center(child: CircularProgressIndicator()),
+                ),
+              if (store.customerBookingsError != null && list.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Text(
+                    'Gagal memuat pesanan: ${store.customerBookingsError}',
+                    style: const TextStyle(color: Colors.red),
+                  ),
+                ),
+              if (!store.isLoadingCustomerBookings &&
+                  store.customerBookingsError == null &&
+                  list.isEmpty)
                 const Padding(
                   padding: EdgeInsets.all(40),
                   child: Column(

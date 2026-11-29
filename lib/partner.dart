@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'account_page.dart';
 import 'models.dart';
 import 'order_detail.dart';
 import 'shared.dart';
@@ -15,10 +16,58 @@ class PartnerShell extends StatefulWidget {
 class _PartnerShellState extends State<PartnerShell> {
   int _tab = 0;
 
+  Future<void> _loadPartnerData() async {
+    await store.loadCurrentPartner();
+    if (store.currentPartnerError == null) {
+      await store.loadPartnerBookings();
+    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _loadPartnerData();
+  }
+
   @override
   Widget build(BuildContext context) {
-    const tabs = [_JobsTab(), _ScheduleTab(), _PerformanceTab()];
-    return Scaffold(
+    const tabs = [_JobsTab(), _ScheduleTab(), _PerformanceTab(), _TariffTab()];
+    return ListenableBuilder(
+      listenable: store,
+      builder: (context, _) {
+        if (store.isLoadingCurrentPartner) {
+          return const Scaffold(
+            body: Center(child: CircularProgressIndicator()),
+          );
+        }
+
+        if (store.currentPartnerError != null) {
+          return Scaffold(
+            body: Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.error_outline, size: 48, color: Colors.redAccent),
+                    const SizedBox(height: 12),
+                    Text(
+                      store.currentPartnerError!,
+                      textAlign: TextAlign.center,
+                    ),
+                    const SizedBox(height: 16),
+                    ElevatedButton(
+                      onPressed: _loadPartnerData,
+                      child: const Text('Coba Lagi'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        }
+
+        return Scaffold(
       body: tabs[_tab],
       bottomNavigationBar: ListenableBuilder(
         listenable: store,
@@ -51,19 +100,27 @@ class _PartnerShellState extends State<PartnerShell> {
                 selectedIcon: Icon(Icons.emoji_events),
                 label: 'Performa',
               ),
+              const NavigationDestination(
+                icon: Icon(Icons.payments_outlined),
+                selectedIcon: Icon(Icons.payments),
+                label: 'Tarif',
+              ),
             ],
           );
         },
       ),
     );
+      },
+    );
   }
 }
 
 class _GradientHeader extends StatelessWidget {
-  const _GradientHeader({required this.title, required this.subtitle, this.child});
+  const _GradientHeader({required this.title, required this.subtitle, this.child, this.displayName});
   final String title;
   final String subtitle;
   final Widget? child;
+  final String? displayName;
 
   @override
   Widget build(BuildContext context) {
@@ -80,11 +137,6 @@ class _GradientHeader extends StatelessWidget {
           children: [
             Row(
               children: [
-                IconButton(
-                  onPressed: () => Navigator.of(context).pop(),
-                  icon: const Icon(Icons.arrow_back, color: Colors.white),
-                  tooltip: 'Ganti peran',
-                ),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -100,6 +152,18 @@ class _GradientHeader extends StatelessWidget {
                       Text(subtitle, style: const TextStyle(color: Colors.white70)),
                     ],
                   ),
+                ),
+                IconButton(
+                  tooltip: 'Akun saya',
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => AccountPage(
+                        role: 'partner',
+                        displayName: displayName ?? title,
+                      ),
+                    ),
+                  ),
+                  icon: const Icon(Icons.account_circle_outlined, color: Colors.white, size: 28),
                 ),
               ],
             ),
@@ -186,6 +250,7 @@ class _JobsTab extends StatelessWidget {
             _GradientHeader(
               title: 'Halo, ${me.name}',
               subtitle: store.badge(me.id),
+              displayName: me.name,
               child: Row(
                 children: [
                   _HeaderStat('${requests.length}', 'Permintaan'),
@@ -277,16 +342,19 @@ class _RequestCard extends StatelessWidget {
               children: [
                 Expanded(
                   child: OutlinedButton(
-                    onPressed: () => store.reject(b.id),
+                    onPressed: () async {
+                      final error = await store.reject(b.id);
+                      if (error != null && context.mounted) snack(context, error);
+                    },
                     child: const Text('Tolak'),
                   ),
                 ),
                 const SizedBox(width: 10),
                 Expanded(
                   child: FilledButton(
-                    onPressed: () {
-                      final e = store.accept(b.id);
-                      if (e != null) snack(context, e);
+                    onPressed: () async {
+                      final e = await store.accept(b.id);
+                      if (e != null && context.mounted) snack(context, e);
                     },
                     child: const Text('Terima'),
                   ),
@@ -302,8 +370,70 @@ class _RequestCard extends StatelessWidget {
 
 // ---------- Jadwal ----------
 
-class _ScheduleTab extends StatelessWidget {
+class _ScheduleTab extends StatefulWidget {
   const _ScheduleTab();
+
+  @override
+  State<_ScheduleTab> createState() => _ScheduleTabState();
+}
+
+class _ScheduleTabState extends State<_ScheduleTab> {
+  static const _days = [
+    'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu', 'Minggu'
+  ];
+  final Map<int, bool> _enabled = {};
+  final Map<int, TimeOfDay> _starts = {};
+  final Map<int, TimeOfDay> _ends = {};
+  bool _initialized = false;
+
+  String _timeValue(TimeOfDay t) =>
+      '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}:00';
+
+  TimeOfDay _parseTime(dynamic value, TimeOfDay fallback) {
+    if (value == null) return fallback;
+    final parts = value.toString().split(':');
+    if (parts.length < 2) return fallback;
+    return TimeOfDay(hour: int.tryParse(parts[0]) ?? fallback.hour,
+        minute: int.tryParse(parts[1]) ?? fallback.minute);
+  }
+
+  void _initWeekly(String pid) {
+    if (_initialized) return;
+    for (var day = 1; day <= 7; day++) {
+      final data = store.weeklySchedule(pid, day);
+      _enabled[day] = data?['is_available'] == true;
+      _starts[day] = _parseTime(data?['start_time'], const TimeOfDay(hour: 8, minute: 0));
+      _ends[day] = _parseTime(data?['end_time'], const TimeOfDay(hour: 17, minute: 0));
+    }
+    _initialized = true;
+  }
+
+  Future<void> _pickTime(int day, bool isStart) async {
+    final selected = await showTimePicker(
+      context: context,
+      initialTime: isStart ? _starts[day]! : _ends[day]!,
+    );
+    if (selected == null || !mounted) return;
+    setState(() {
+      if (isStart) {
+        _starts[day] = selected;
+      } else {
+        _ends[day] = selected;
+      }
+    });
+  }
+
+  Future<void> _saveDay(String pid, int day) async {
+    final err = await store.saveWeeklyAvailability(
+      partnerId: pid,
+      weekday: day,
+      isAvailable: _enabled[day] ?? false,
+      startTime: _timeValue(_starts[day]!),
+      endTime: _timeValue(_ends[day]!),
+    );
+    if (!mounted) return;
+    snack(context, err ?? 'Jadwal ${_days[day - 1]} berhasil disimpan.');
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -312,6 +442,7 @@ class _ScheduleTab extends StatelessWidget {
       child: ListenableBuilder(
         listenable: store,
         builder: (context, _) {
+          _initWeekly(pid);
           final upcoming = store.bookings
               .where((b) =>
                   b.partnerId == pid &&
@@ -326,8 +457,68 @@ class _ScheduleTab extends StatelessWidget {
                   style: TextStyle(fontSize: 24, fontWeight: FontWeight.w800, color: kInk)),
               const SizedBox(height: 4),
               const Text(
-                'Ketuk tanggal untuk menandai libur atau membuka jadwal.',
+                'Atur jam operasional rutin, lalu ketuk tanggal kalender untuk menandai libur khusus.',
                 style: TextStyle(color: kMuted),
+              ),
+              const SizedBox(height: 14),
+              AppCard(
+                child: ExpansionTile(
+                  tilePadding: EdgeInsets.zero,
+                  title: const Text('Jam operasional mingguan',
+                      style: TextStyle(fontWeight: FontWeight.w700)),
+                  subtitle: const Text('Atur hari dan jam layanan setiap minggu'),
+                  children: [
+                    for (var day = 1; day <= 7; day++)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 5),
+                        child: Column(
+                          children: [
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(_days[day - 1],
+                                      style: const TextStyle(fontWeight: FontWeight.w600)),
+                                ),
+                                Switch(
+                                  value: _enabled[day] ?? false,
+                                  onChanged: (value) => setState(() => _enabled[day] = value),
+                                ),
+                                Text((_enabled[day] ?? false) ? 'Buka' : 'Libur',
+                                    style: const TextStyle(color: kMuted)),
+                              ],
+                            ),
+                            if (_enabled[day] == true)
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: OutlinedButton(
+                                      onPressed: () => _pickTime(day, true),
+                                      child: Text('Mulai ${_starts[day]!.format(context)}'),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: OutlinedButton(
+                                      onPressed: () => _pickTime(day, false),
+                                      child: Text('Selesai ${_ends[day]!.format(context)}'),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            Align(
+                              alignment: Alignment.centerRight,
+                              child: TextButton.icon(
+                                onPressed: () => _saveDay(pid, day),
+                                icon: const Icon(Icons.save_outlined, size: 18),
+                                label: const Text('Simpan hari ini'),
+                              ),
+                            ),
+                            if (day != 7) const Divider(height: 12),
+                          ],
+                        ),
+                      ),
+                  ],
+                ),
               ),
               const SizedBox(height: 14),
               AppCard(
@@ -335,9 +526,12 @@ class _ScheduleTab extends StatelessWidget {
                   children: [
                     AvailabilityCalendar(
                       statusOf: (d) => store.slotStatus(pid, d),
-                      onDayTap: (d) {
-                        final err = store.toggleOff(pid, d);
-                        if (err != null) snack(context, err);
+                      onDayTap: (d) async {
+                        final err = await store.toggleOff(pid, d);
+                        if (context.mounted && err != null) snack(context, err);
+                        if (context.mounted && err == null) {
+                          snack(context, 'Ketersediaan tanggal berhasil diperbarui.');
+                        }
                       },
                     ),
                     const SizedBox(height: 8),
@@ -353,6 +547,140 @@ class _ScheduleTab extends StatelessWidget {
           );
         },
       ),
+    );
+  }
+}
+
+// ---------- Pengaturan Tarif ----------
+
+class _TariffTab extends StatefulWidget {
+  const _TariffTab();
+
+  @override
+  State<_TariffTab> createState() => _TariffTabState();
+}
+
+class _TariffTabState extends State<_TariffTab> {
+  late final TextEditingController _rateController;
+  late String _rateType;
+  bool _saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final partner = store.partner(store.currentPartnerId);
+    _rateController = TextEditingController(text: partner.rate.toString());
+    _rateType = partner.rateType;
+  }
+
+  @override
+  void dispose() {
+    _rateController.dispose();
+    super.dispose();
+  }
+
+  String get _unit => switch (_rateType) {
+        'per_jam' => 'jam',
+        'per_proyek' => 'proyek',
+        _ => 'hari',
+      };
+
+  Future<void> _save() async {
+    final rate = int.tryParse(_rateController.text.replaceAll('.', '').replaceAll(',', ''));
+    if (rate == null || rate <= 0) {
+      snack(context, 'Masukkan nominal tarif yang valid.');
+      return;
+    }
+    setState(() => _saving = true);
+    final error = await store.updateCurrentPartnerRate(rate: rate, rateType: _rateType);
+    if (!mounted) return;
+    setState(() => _saving = false);
+    if (error != null) {
+      snack(context, error);
+    } else {
+      snack(context, 'Tarif berhasil diperbarui.');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: store,
+      builder: (context, _) {
+        final partner = store.partner(store.currentPartnerId);
+        return ListView(
+          padding: const EdgeInsets.fromLTRB(16, 20, 16, 28),
+          children: [
+            const Text('Pengaturan Tarif',
+                style: TextStyle(fontSize: 24, fontWeight: FontWeight.w800, color: kInk)),
+            const SizedBox(height: 6),
+            const Text('Atur jenis dan nominal tarif jasa yang ditampilkan kepada customer.',
+                style: TextStyle(color: kMuted)),
+            const SizedBox(height: 18),
+            AppCard(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('Jenis Tarif', style: TextStyle(fontWeight: FontWeight.w700)),
+                  const SizedBox(height: 8),
+                  DropdownButtonFormField<String>(
+                    value: _rateType,
+                    decoration: const InputDecoration(border: OutlineInputBorder()),
+                    items: const [
+                      DropdownMenuItem(value: 'per_jam', child: Text('Per jam')),
+                      DropdownMenuItem(value: 'per_hari', child: Text('Per hari')),
+                      DropdownMenuItem(value: 'per_proyek', child: Text('Per proyek')),
+                    ],
+                    onChanged: (value) {
+                      if (value != null) setState(() => _rateType = value);
+                    },
+                  ),
+                  const SizedBox(height: 16),
+                  const Text('Nominal Tarif (Rp)', style: TextStyle(fontWeight: FontWeight.w700)),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: _rateController,
+                    keyboardType: TextInputType.number,
+                    decoration: InputDecoration(
+                      prefixText: 'Rp ',
+                      hintText: 'Contoh: 150000',
+                      border: const OutlineInputBorder(),
+                      helperText: 'Tarif dihitung per $_unit.',
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton.icon(
+                      onPressed: _saving ? null : _save,
+                      icon: _saving
+                          ? const SizedBox(width: 18, height: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2))
+                          : const Icon(Icons.save_outlined),
+                      label: Text(_saving ? 'Menyimpan...' : 'Simpan Tarif'),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+            AppCard(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('Tarif saat ini', style: TextStyle(color: kMuted)),
+                  const SizedBox(height: 4),
+                  Text('${rupiah(partner.rate)} / $_unit',
+                      style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800, color: kPrimary)),
+                  const SizedBox(height: 4),
+                  const Text('Perubahan tarif hanya berlaku untuk booking baru. Harga booking lama tetap.',
+                      style: TextStyle(fontSize: 12, color: kMuted)),
+                ],
+              ),
+            ),
+          ],
+        );
+      },
     );
   }
 }
@@ -422,7 +750,7 @@ class _PerformanceTab extends StatelessWidget {
                           children: [
                             for (var i = 1; i <= 5; i++)
                               Icon(
-                                i <= r.rating! ? Icons.star_rounded : Icons.star_outline_rounded,
+                                i <= r.rating ? Icons.star_rounded : Icons.star_outline_rounded,
                                 color: Colors.amber,
                                 size: 18,
                               ),
