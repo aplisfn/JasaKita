@@ -15,6 +15,7 @@ dependencies:
   image_picker: ^1.1.2     # kamera & galeri
   http: ^1.2.2             # cari alamat (Nominatim)
   google_fonts: ^6.2.1     # font Fraunces & Plus Jakarta Sans
+  supabase_flutter: ^2.18.3
 
 dev_dependencies:
   flutter_test:

@@ -68,6 +68,7 @@ class Partner {
     required this.lat,
     required this.lng,
     this.members = 1,
+    this.rateType = 'per_hari',
   });
 
   final String id;
@@ -75,13 +76,30 @@ class Partner {
   final ServiceCategory category;
   final String skills;
   final String area;
-  final int rate; // Rp per hari
+  final int rate;
+  final String rateType; // per_jam, per_hari, per_proyek
   final double lat;
   final double lng;
   final int members; // maks. 2 termasuk ketua
   final Set<String> offDays = {}; // hari libur (dateKey)
 
   bool get isTeam => members > 1;
+}
+
+class PartnerReview {
+  const PartnerReview({
+    required this.partnerId,
+    required this.customerName,
+    required this.rating,
+    required this.createdAt,
+    this.review,
+  });
+
+  final String partnerId;
+  final String customerName;
+  final int rating;
+  final DateTime createdAt;
+  final String? review;
 }
 
 class JobTask {
@@ -119,6 +137,29 @@ class ProgressReport {
   final bool isFinal;
 }
 
+
+class RevisionChatMessage {
+  RevisionChatMessage({
+    required this.id,
+    required this.actorRole,
+    required this.description,
+    required this.createdAt,
+    this.revisionType = 'chat',
+    this.oldDate,
+    this.newDate,
+    this.status,
+  });
+
+  final String id;
+  final String actorRole;
+  final String description;
+  final DateTime createdAt;
+  final String revisionType;
+  final DateTime? oldDate;
+  final DateTime? newDate;
+  final String? status;
+}
+
 class Booking {
   Booking({
     required this.id,
@@ -130,22 +171,29 @@ class Booking {
     required this.notes,
     required this.payment,
     required this.price,
+    this.rateType = 'per_hari',
+    this.startTime,
+    this.hours = 0,
     this.status = BookingStatus.diajukan,
   });
 
   final String id;
   final String customerName;
   final String partnerId;
-  final DateTime start;
+  DateTime start;
   final int days;
   final PickedLocation location;
   final String notes;
   final PaymentMethod payment;
   final int price;
+  final String rateType;
+  final String? startTime;
+  final int hours;
 
   BookingStatus status;
   List<Milestone> milestones = [];
-  List<String> revisions = []; // jejak revisi kesepakatan
+  List<String> revisions = []; // log status lama
+  List<RevisionChatMessage> revisionMessages = [];
   List<ProgressReport> reports = [];
   int? rating;
   String? review;
@@ -169,7 +217,8 @@ class Booking {
 
 DateTime dateOnly(DateTime d) => DateTime(d.year, d.month, d.day);
 
-String dateKey(DateTime d) => '${d.year}-${d.month}-${d.day}';
+String dateKey(DateTime d) =>
+    '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
 
 const bulanSingkat = [
   'Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun',
